@@ -1,0 +1,28 @@
+{
+  "name": "kiosk-remote",
+  "version": "1.0.0",
+  "description": "WebRTC-based remote kiosk management for iPad deployments",
+  "private": true,
+  "scripts": {
+    "dev": "node server.mjs",
+    "build": "next build",
+    "start": "NODE_ENV=production node server.mjs"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "html2canvas": "^1.4.1",
+    "next": "^15.3.3",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "socket.io": "^4.8.1",
+    "socket.io-client": "^4.8.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.7",
+    "@types/node": "^22.15.21",
+    "@types/react": "^19.1.0",
+    "postcss": "^8.5.4",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3"
+  }
+}
