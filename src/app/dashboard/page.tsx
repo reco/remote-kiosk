@@ -202,6 +202,12 @@ export default function DashboardPage() {
     return `${Math.floor(s / 60)}m ago`;
   };
 
+  // ─── Derived State ─────────────────────────────────────
+  const selectedKioskData = kiosks.find(k => k.deviceId === selectedKiosk);
+  const kioskAspect = selectedKioskData?.health.viewport
+    ? `${selectedKioskData.health.viewport.w} / ${selectedKioskData.health.viewport.h}`
+    : "3 / 4";
+
   // ─── Render ─────────────────────────────────────────────
   return (
     <div className="min-h-screen flex" style={{ background: "var(--bg-primary)" }}>
@@ -360,7 +366,7 @@ export default function DashboardPage() {
                   </button>
                 </div>
               ) : (
-                <div className="relative max-h-full aspect-[3/4] rounded-lg overflow-hidden border border-[var(--border)] shadow-2xl">
+                <div className="relative max-h-full rounded-lg overflow-hidden border border-[var(--border)] shadow-2xl" style={{ aspectRatio: kioskAspect }}>
                   <video
                     ref={videoRef}
                     autoPlay
