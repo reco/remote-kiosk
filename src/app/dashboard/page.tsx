@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useCallback } from "react";
 import { io, Socket } from "socket.io-client";
-import { RTC_CONFIG } from "@/lib/constants";
+import { RTC_CONFIG, QUALITY_PRESETS, DEFAULT_QUALITY_PRESET, BANDWIDTH_POLL_INTERVAL } from "@/lib/constants";
 
 // ─── Types ──────────────────────────────────────────────────
 interface Kiosk {
@@ -25,6 +25,8 @@ export default function DashboardPage() {
   const [selectedKiosk, setSelectedKiosk] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
   const [commandInput, setCommandInput] = useState("");
+  const [qualityPreset, setQualityPreset] = useState(DEFAULT_QUALITY_PRESET);
+  const [bandwidth, setBandwidth] = useState(0);
 
   const socketRef = useRef<Socket | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -32,6 +34,10 @@ export default function DashboardPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const videoContainerRef = useRef<HTMLDivElement | null>(null);
   const pendingStreamRef = useRef<MediaStream | null>(null);
+  const qualityPresetRef = useRef(DEFAULT_QUALITY_PRESET);
+  const statsIntervalRef = useRef<NodeJS.Timeout>(undefined);
+  const prevBytesRef = useRef(0);
+  const prevTimestampRef = useRef(0);
 
   // ─── Socket Connection ──────────────────────────────────
   useEffect(() => {
@@ -51,7 +57,7 @@ export default function DashboardPage() {
 
     // WebRTC signaling from kiosk
     socket.on("webrtc:answer", async ({ deviceId, answer }) => {
-      if (pcRef.current) {
+      if (pcRef.current && pcRef.current.signalingState === "have-local-offer") {
         await pcRef.current.setRemoteDescription(new RTCSessionDescription(answer));
         console.log("[Dashboard] Answer received, stream should start");
       }
@@ -81,7 +87,19 @@ export default function DashboardPage() {
     const channel = pc.createDataChannel("control", { ordered: true });
     dataChannelRef.current = channel;
 
-    channel.onopen = () => console.log("[Dashboard] Data channel open");
+    channel.onopen = () => {
+      console.log("[Dashboard] Data channel open");
+      // Send current quality preset to kiosk
+      const preset = QUALITY_PRESETS[qualityPresetRef.current];
+      if (preset) {
+        channel.send(JSON.stringify({
+          type: "quality",
+          maxBitrate: preset.maxBitrate,
+          fps: preset.fps,
+          scale: preset.scale,
+        }));
+      }
+    };
     channel.onclose = () => console.log("[Dashboard] Data channel closed");
 
     // Receive video track
@@ -95,6 +113,7 @@ export default function DashboardPage() {
         pendingStreamRef.current = stream;
       }
       setStreaming(true);
+      startBandwidthMonitor();
     };
 
     // ICE candidates → send to kiosk via signaling
@@ -129,6 +148,7 @@ export default function DashboardPage() {
   };
 
   const stopStream = () => {
+    stopBandwidthMonitor();
     if (pcRef.current) {
       if (selectedKiosk) {
         socketRef.current?.emit("stream:stop", { deviceId: selectedKiosk });
@@ -141,6 +161,41 @@ export default function DashboardPage() {
     if (videoRef.current) videoRef.current.srcObject = null;
     setStreaming(false);
   };
+
+  // ─── Bandwidth Monitoring ─────────────────────────────
+  const startBandwidthMonitor = useCallback(() => {
+    prevBytesRef.current = 0;
+    prevTimestampRef.current = 0;
+    statsIntervalRef.current = setInterval(async () => {
+      const pc = pcRef.current;
+      if (!pc) return;
+      const stats = await pc.getStats();
+      stats.forEach((report) => {
+        if (report.type === "inbound-rtp" && report.kind === "video") {
+          const now = report.timestamp;
+          const bytes = report.bytesReceived;
+          if (prevTimestampRef.current > 0) {
+            const deltaMs = now - prevTimestampRef.current;
+            const deltaBytes = bytes - prevBytesRef.current;
+            if (deltaMs > 0) {
+              const kbps = Math.round((deltaBytes * 8) / deltaMs);
+              setBandwidth(kbps);
+            }
+          }
+          prevBytesRef.current = bytes;
+          prevTimestampRef.current = now;
+        }
+      });
+    }, BANDWIDTH_POLL_INTERVAL);
+  }, []);
+
+  const stopBandwidthMonitor = useCallback(() => {
+    clearInterval(statsIntervalRef.current);
+    statsIntervalRef.current = undefined;
+    setBandwidth(0);
+    prevBytesRef.current = 0;
+    prevTimestampRef.current = 0;
+  }, []);
 
   // ─── Apply pending stream after video element mounts ───
   useEffect(() => {
@@ -160,6 +215,20 @@ export default function DashboardPage() {
     },
     []
   );
+
+  // ─── Quality Control ───────────────────────────────────
+  const applyQuality = useCallback((presetKey: string) => {
+    const preset = QUALITY_PRESETS[presetKey];
+    if (!preset) return;
+    setQualityPreset(presetKey);
+    qualityPresetRef.current = presetKey;
+    sendInput({
+      type: "quality",
+      maxBitrate: preset.maxBitrate,
+      fps: preset.fps,
+      scale: preset.scale,
+    });
+  }, [sendInput]);
 
   const handleVideoMouseMove = (e: React.MouseEvent) => {
     const rect = videoRef.current?.getBoundingClientRect();
@@ -195,6 +264,9 @@ export default function DashboardPage() {
   const formatBytes = (b: number) =>
     b ? `${(b / 1024 / 1024).toFixed(1)} MB` : "—";
 
+  const formatBandwidth = (kbps: number) =>
+    kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} mbps` : `${kbps} kbps`;
+
   const timeSince = (iso: string) => {
     const s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
     if (s < 5) return "just now";
@@ -227,7 +299,7 @@ export default function DashboardPage() {
           <div className="flex items-center gap-2 mt-2 text-[10px] uppercase tracking-wider">
             <div
               className={`w-1.5 h-1.5 rounded-full ${
-                connected ? "bg-[var(--accent)]" : "bg-red-500"
+                connected ? "bg-[var(--accent)]" : "bg-[var(--danger)]"
               }`}
             />
             <span className="text-[var(--text-secondary)]">
@@ -323,10 +395,35 @@ export default function DashboardPage() {
               <div className="flex items-center gap-3">
                 <span className="text-sm font-medium">{selectedKiosk}</span>
                 {streaming && (
-                  <span className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-red-400">
-                    <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse" />
+                  <span className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-[var(--danger)]">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--danger)] animate-pulse" />
                     live
                   </span>
+                )}
+                {streaming && (
+                  <>
+                    <div className="w-px h-4 bg-[var(--border)]" />
+                    <div className="flex items-center gap-1">
+                      {Object.entries(QUALITY_PRESETS).map(([key, preset]) => (
+                        <button
+                          key={key}
+                          onClick={() => applyQuality(key)}
+                          className={`px-2.5 py-1 rounded text-[10px] font-medium uppercase tracking-wider transition-all ${
+                            qualityPreset === key
+                              ? "bg-[var(--accent)] text-black"
+                              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-tertiary)]"
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="w-px h-4 bg-[var(--border)]" />
+                    <span className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] tabular-nums">
+                      <span className="w-1.5 h-1.5 rounded-full bg-blue-400" />
+                      {formatBandwidth(bandwidth)}
+                    </span>
+                  </>
                 )}
               </div>
 
@@ -463,7 +560,7 @@ function ToolbarButton({
       onClick={onClick}
       className={`px-4 py-1.5 rounded-md text-xs font-medium transition-all ${
         danger
-          ? "bg-red-500/10 text-red-400 border border-red-500/30 hover:bg-red-500/20"
+          ? "bg-[rgba(239,68,68,0.1)] text-[var(--danger)] border border-[rgba(239,68,68,0.3)] hover:bg-[rgba(239,68,68,0.2)]"
           : accent
           ? "bg-[var(--accent)] text-black hover:brightness-110"
           : "bg-[var(--bg-tertiary)] text-[var(--text-secondary)] border border-[var(--border)] hover:text-[var(--text-primary)]"

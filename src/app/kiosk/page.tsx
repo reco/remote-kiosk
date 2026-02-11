@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { io, Socket } from "socket.io-client";
-import { RTC_CONFIG, CAPTURE_FPS, HEARTBEAT_INTERVAL } from "@/lib/constants";
+import { RTC_CONFIG, CAPTURE_FPS, HEARTBEAT_INTERVAL, QUALITY_PRESETS, DEFAULT_QUALITY_PRESET } from "@/lib/constants";
 
 // ─── Types ──────────────────────────────────────────────────
 interface RemotePointer {
@@ -29,6 +29,9 @@ export default function KioskPage() {
   const animFrameRef = useRef<number>(0);
   const renderingRef = useRef(false);
   const pointerTimeoutRef = useRef<NodeJS.Timeout>(undefined);
+  const currentFpsRef = useRef(QUALITY_PRESETS[DEFAULT_QUALITY_PRESET].fps);
+  const currentScaleRef = useRef(QUALITY_PRESETS[DEFAULT_QUALITY_PRESET].scale);
+  const frameIntervalRef = useRef(1000 / QUALITY_PRESETS[DEFAULT_QUALITY_PRESET].fps);
 
   // ─── Socket Connection ──────────────────────────────────
   useEffect(() => {
@@ -119,7 +122,7 @@ export default function KioskPage() {
     if (appRef.current) {
       try {
         const firstFrame = await html2canvas(appRef.current, {
-          scale: 0.75, logging: false, useCORS: true, backgroundColor: "#0a0a0f",
+          scale: currentScaleRef.current, logging: false, useCORS: true, backgroundColor: "#0a0a0f",
         });
         ctx.drawImage(firstFrame, 0, 0, canvas.width, canvas.height);
       } catch (err) {
@@ -128,7 +131,8 @@ export default function KioskPage() {
     }
 
     // 4. NOW create captureStream — canvas has context + real content
-    const stream = canvas.captureStream(CAPTURE_FPS);
+    // No args = auto-capture on every canvas draw; draw loop timing controls effective FPS
+    const stream = canvas.captureStream();
 
     // 5. Create peer connection and add tracks
     const pc = new RTCPeerConnection(RTC_CONFIG);
@@ -137,14 +141,13 @@ export default function KioskPage() {
 
     // 6. Start draw loop (reuses pre-imported html2canvas)
     let lastFrame = 0;
-    const frameInterval = 1000 / CAPTURE_FPS;
 
     const drawLoop = (timestamp: number) => {
-      if (timestamp - lastFrame >= frameInterval && !renderingRef.current) {
+      if (timestamp - lastFrame >= frameIntervalRef.current && !renderingRef.current) {
         renderingRef.current = true;
         if (appRef.current && captureRef.current) {
           html2canvas(appRef.current, {
-            scale: 0.75,
+            scale: currentScaleRef.current,
             logging: false,
             useCORS: true,
             backgroundColor: "#0a0a0f",
@@ -273,6 +276,37 @@ export default function KioskPage() {
         }
         break;
       }
+      case "quality": {
+        // Update capture parameters
+        if (msg.fps) {
+          currentFpsRef.current = msg.fps;
+          frameIntervalRef.current = 1000 / msg.fps;
+        }
+        if (msg.scale) {
+          currentScaleRef.current = msg.scale;
+        }
+        // Apply bitrate constraint via RTCRtpSender
+        const pc = pcRef.current;
+        if (pc) {
+          const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+          if (sender) {
+            const params = sender.getParameters();
+            if (!params.encodings || params.encodings.length === 0) {
+              params.encodings = [{}];
+            }
+            if (msg.maxBitrate != null) {
+              params.encodings[0].maxBitrate = msg.maxBitrate;
+            } else {
+              delete params.encodings[0].maxBitrate;
+            }
+            sender.setParameters(params).catch((err) => {
+              console.error("[Kiosk] Failed to set bitrate:", err);
+            });
+          }
+        }
+        console.log(`[Kiosk] Quality updated: fps=${msg.fps}, scale=${msg.scale}, bitrate=${msg.maxBitrate}`);
+        break;
+      }
     }
   };
 
@@ -316,7 +350,7 @@ export default function KioskPage() {
           <div
             className={`w-5 h-5 rounded-full border-2 transition-all duration-150 ${
               remotePointer.clicking
-                ? "border-red-400 bg-[rgba(248,113,113,0.3)] scale-150"
+                ? "border-[var(--danger)] bg-[rgba(239,68,68,0.3)] scale-150"
                 : "border-[var(--accent)] bg-[rgba(34,214,122,0.2)]"
             }`}
           />
@@ -332,13 +366,13 @@ export default function KioskPage() {
         style={{ background: "rgba(10,10,15,0.9)", borderBottom: "1px solid var(--border)" }}
       >
         <div className="flex items-center gap-3">
-          <div className={`w-1.5 h-1.5 rounded-full ${connected ? "bg-[var(--accent)]" : "bg-red-500"}`} />
+          <div className={`w-1.5 h-1.5 rounded-full ${connected ? "bg-[var(--accent)]" : "bg-[var(--danger)]"}`} />
           <span className="text-[var(--text-secondary)]">{deviceId}</span>
         </div>
         <div className="flex items-center gap-3">
           {streaming && (
-            <span className="flex items-center gap-1.5 text-red-400">
-              <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse" />
+            <span className="flex items-center gap-1.5 text-[var(--danger)]">
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--danger)] animate-pulse" />
               streaming
             </span>
           )}
@@ -447,7 +481,7 @@ function DemoKioskApp() {
                   <span className="text-sm">{item}</span>
                   <button
                     onClick={() => setCart((c) => c.filter((_, idx) => idx !== i))}
-                    className="text-xs text-red-400 hover:text-red-300"
+                    className="text-xs text-[var(--danger)] hover:brightness-125"
                   >
                     remove
                   </button>
